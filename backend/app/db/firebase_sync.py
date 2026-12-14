@@ -78,7 +78,33 @@ def verify_firebase_or_google_id_token(credential: str) -> Optional[Dict[str, An
         return None
 
     with httpx.Client(timeout=10.0) as client:
-        # 1. Try Google tokeninfo endpoint (validates RS256 signature & expiry for both Google & Firebase JWTs)
+        # 1. Firebase Identity Toolkit accounts:lookup (validates Firebase Auth ID tokens)
+        api_key = (settings.FIREBASE_API_KEY or "").strip() or "AIzaSyC2N1y6E01Ga6EhM40Z5Nj6_EXZlaMAMvo"
+        if api_key:
+            try:
+                fb_resp = client.post(
+                    f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={api_key}",
+                    json={"idToken": cred},
+                )
+                if fb_resp.status_code == 200:
+                    users = fb_resp.json().get("users") or []
+                    if users:
+                        u = users[0]
+                        p_info = (u.get("providerUserInfo") or [{}])[0]
+                        email = u.get("email") or p_info.get("email")
+                        if email:
+                            is_google = p_info.get("providerId") == "google.com"
+                            return {
+                                "email": email,
+                                "name": u.get("displayName") or p_info.get("displayName") or email.split("@")[0].capitalize(),
+                                "email_verified": bool(u.get("emailVerified", is_google or True)),
+                                "aud": settings.FIREBASE_PROJECT_ID or "soulsync-b23fe",
+                                "iss": f"https://securetoken.google.com/{settings.FIREBASE_PROJECT_ID or 'soulsync-b23fe'}",
+                            }
+            except Exception as exc:
+                log.debug("Firebase Identity Toolkit lookup failed: %s", exc)
+
+        # 2. Google OAuth2 tokeninfo endpoint (validates Google Identity Services OAuth2 ID tokens)
         try:
             resp = client.get(
                 "https://oauth2.googleapis.com/tokeninfo",
@@ -96,28 +122,6 @@ def verify_firebase_or_google_id_token(credential: str) -> Optional[Dict[str, An
                     }
         except Exception as exc:
             log.debug("Google tokeninfo check failed: %s", exc)
-
-        # 2. If FIREBASE_API_KEY is configured, also support Firebase Identity Toolkit accounts:lookup
-        api_key = (settings.FIREBASE_API_KEY or "").strip()
-        if api_key:
-            try:
-                fb_resp = client.post(
-                    f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={api_key}",
-                    json={"idToken": cred},
-                )
-                if fb_resp.status_code == 200:
-                    users = fb_resp.json().get("users") or []
-                    if users and users[0].get("email"):
-                        u = users[0]
-                        return {
-                            "email": u["email"],
-                            "name": u.get("displayName") or u["email"].split("@")[0].capitalize(),
-                            "email_verified": bool(u.get("emailVerified", True)),
-                            "aud": settings.FIREBASE_PROJECT_ID,
-                            "iss": f"https://securetoken.google.com/{settings.FIREBASE_PROJECT_ID}",
-                        }
-            except Exception as exc:
-                log.debug("Firebase Identity Toolkit lookup failed: %s", exc)
 
     return None
 

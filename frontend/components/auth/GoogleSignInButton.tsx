@@ -6,7 +6,12 @@ import { useAuth } from "@/context/AuthContext"
 import toast from "react-hot-toast"
 import { motion, AnimatePresence } from "framer-motion"
 import { ExternalLink, Check, Copy, AlertCircle, X, Sparkles } from "lucide-react"
-import { isFirebaseConfigured, signInWithFirebaseGoogle } from "@/lib/firebase"
+import {
+  isFirebaseConfigured,
+  getFirebaseApp,
+  consumeFirebaseRedirectResult,
+  signInWithFirebaseGoogle,
+} from "@/lib/firebase"
 
 declare global {
   interface Window {
@@ -118,13 +123,50 @@ export default function GoogleSignInButton({
     return () => script?.removeEventListener("load", renderGoogleButton)
   }, [clientId, label])
 
+  useEffect(() => {
+    if (!useFirebaseAuth) return
+    let cancelled = false
+    // Preload Firebase Auth SDK on mount so popup opens synchronously on click,
+    // and resume any pending redirect-based Google sign-in.
+    ;(async () => {
+      let didStartRedirectLogin = false
+      try {
+        await getFirebaseApp()
+        const redirectRes = await consumeFirebaseRedirectResult()
+        if (!cancelled && redirectRes) {
+          didStartRedirectLogin = true
+          setLoading(true)
+          await loginWithGoogle(redirectRes.idToken, {
+            email: redirectRes.email,
+            name: redirectRes.name,
+            uid: redirectRes.uid,
+          })
+          toast.success("Signed in with Google! Welcome 🧠")
+          router.push("/dashboard")
+        }
+      } catch (err: any) {
+        console.warn("Firebase preload/redirect check warning:", err)
+      } finally {
+        if (!cancelled && didStartRedirectLogin) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [useFirebaseAuth, loginWithGoogle, router])
+
   // When Firebase Auth is configured, open Firebase Google Popup directly;
   // otherwise open setup guide modal if no Client ID is present.
   const handleClick = async () => {
     if (useFirebaseAuth) {
       setLoading(true)
+      let redirecting = false
       try {
         const fbRes = await signInWithFirebaseGoogle()
+        if (fbRes === "REDIRECTING") {
+          redirecting = true
+          return
+        }
         await loginWithGoogle(fbRes.idToken, {
           email: fbRes.email,
           name: fbRes.name,
@@ -134,9 +176,9 @@ export default function GoogleSignInButton({
         router.push("/dashboard")
       } catch (err: any) {
         console.error("Firebase Google Auth error:", err)
-        toast.error(err?.message || "Firebase Google Sign-In failed")
+        toast.error(err?.message || "Google Sign-In failed. Please try again.")
       } finally {
-        setLoading(false)
+        if (!redirecting) setLoading(false)
       }
       return
     }

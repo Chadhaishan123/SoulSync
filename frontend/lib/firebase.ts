@@ -3,13 +3,9 @@
 /**
  * Firebase Authentication & Cloud Firestore Client Integration.
  *
- * Pre-configured for SoulSync's Google Cloud / Firebase project:
- *   - projectId: "soulsync-511804"
- *   - authDomain: "soulsync-511804.firebaseapp.com"
- *   - messagingSenderId: "231866221016"
- *
- * Dynamically loads Google's official Firebase SDK from gstatic CDN so builds
- * stay fast and zero-conflict on Vercel.
+ * Configured for SoulSync's Firebase project (soulsync-b23fe).
+ * Preloads only the lightweight App + Auth SDKs so Google popup sign-in opens
+ * synchronously on user click without popup-blocker delays or Firestore hangs.
  */
 
 declare global {
@@ -28,11 +24,14 @@ export const FIREBASE_CONFIG = {
   measurementId: "G-QWWDER9V2W",
 }
 
+const FIRESTORE_ENABLED = process.env.NEXT_PUBLIC_ENABLE_FIRESTORE === "true"
+
 export function isFirebaseConfigured(): boolean {
   return Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.apiKey.startsWith("AIza"))
 }
 
-let _sdkLoadPromise: Promise<any> | null = null
+let _authSdkPromise: Promise<any> | null = null
+let _firestoreSdkPromise: Promise<any> | null = null
 
 function loadScript(id: string, src: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -42,8 +41,10 @@ function loadScript(id: string, src: string): Promise<void> {
         resolve()
         return
       }
-      existing.addEventListener("load", () => resolve())
-      existing.addEventListener("error", () => reject(new Error(`Failed to load ${src}`)))
+      const onLoad = () => resolve()
+      const onError = () => reject(new Error(`Failed to load ${src}`))
+      existing.addEventListener("load", onLoad, { once: true })
+      existing.addEventListener("error", onError, { once: true })
       return
     }
     const s = document.createElement("script")
@@ -54,7 +55,10 @@ function loadScript(id: string, src: string): Promise<void> {
       s.dataset.loaded = "true"
       resolve()
     }
-    s.onerror = () => reject(new Error(`Failed to load ${src}`))
+    s.onerror = () => {
+      s.remove()
+      reject(new Error(`Failed to load ${src}`))
+    }
     document.head.appendChild(s)
   })
 }
@@ -63,80 +67,110 @@ export async function getFirebaseApp(): Promise<any | null> {
   if (typeof window === "undefined" || !isFirebaseConfigured()) {
     return null
   }
-  if (_sdkLoadPromise) {
-    return _sdkLoadPromise
+  if (window.firebase?.apps?.length > 0 && typeof window.firebase.auth === "function") {
+    return window.firebase
+  }
+  if (_authSdkPromise) {
+    return _authSdkPromise
   }
 
-  _sdkLoadPromise = (async () => {
-    await loadScript(
-      "fb-app-sdk",
-      "https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"
-    )
-    await Promise.all([
-      loadScript(
+  _authSdkPromise = (async () => {
+    try {
+      await loadScript(
+        "fb-app-sdk",
+        "https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"
+      )
+      await loadScript(
         "fb-auth-sdk",
         "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"
-      ),
-      loadScript(
-        "fb-firestore-sdk",
-        "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"
-      ),
-    ])
+      )
 
-    const fb = window.firebase
-    if (!fb) return null
-    if (!fb.apps || fb.apps.length === 0) {
-      fb.initializeApp(FIREBASE_CONFIG)
+      const fb = window.firebase
+      if (!fb) {
+        _authSdkPromise = null
+        return null
+      }
+      if (!fb.apps || fb.apps.length === 0) {
+        fb.initializeApp(FIREBASE_CONFIG)
+      }
+      return fb
+    } catch (err) {
+      _authSdkPromise = null
+      throw err
     }
-    return fb
   })()
 
-  return _sdkLoadPromise
+  return _authSdkPromise
 }
 
-export async function signInWithFirebaseGoogle(): Promise<{
+export type FirebaseGoogleAuthResult = {
   idToken: string
   email: string
   name: string
   uid: string
-}> {
+}
+
+function extractUserPayload(user: any, idToken: string): FirebaseGoogleAuthResult {
+  const providerProfile = (user?.providerData && user.providerData[0]) || {}
+  const email = user?.email || providerProfile?.email || ""
+  const name =
+    user?.displayName ||
+    providerProfile?.displayName ||
+    (email ? email.split("@")[0] : "SoulSync User")
+  return {
+    idToken,
+    email,
+    name,
+    uid: user?.uid || "",
+  }
+}
+
+export async function consumeFirebaseRedirectResult(): Promise<FirebaseGoogleAuthResult | null> {
+  if (typeof window === "undefined" || !isFirebaseConfigured()) return null
+  try {
+    const fb = await getFirebaseApp()
+    if (!fb) return null
+    const result = await fb.auth().getRedirectResult()
+    if (result && result.user) {
+      const idToken = await result.user.getIdToken()
+      return extractUserPayload(result.user, idToken)
+    }
+  } catch (err) {
+    console.warn("Firebase redirect check failed:", err)
+  }
+  return null
+}
+
+export async function signInWithFirebaseGoogle(): Promise<FirebaseGoogleAuthResult | "REDIRECTING"> {
   const fb = await getFirebaseApp()
   if (!fb) {
-    throw new Error("Firebase API Key is not configured yet.")
+    throw new Error("Unable to load Google authentication services. Check your connection.")
   }
 
   const provider = new fb.auth.GoogleAuthProvider()
+  provider.addScope("email")
+  provider.addScope("profile")
   provider.setCustomParameters({ prompt: "select_account" })
 
-  const result = await fb.auth().signInWithPopup(provider)
-  const user = result.user
-  const idToken = await user.getIdToken()
-
-  // Persist user profile to Cloud Firestore
   try {
-    const db = fb.firestore()
-    await db
-      .collection("soulsync_users")
-      .doc(user.uid)
-      .set(
-        {
-          uid: user.uid,
-          email: (user.email || "").toLowerCase(),
-          name: user.displayName || (user.email || "").split("@")[0],
-          photoURL: user.photoURL || null,
-          lastLoginAt: new Date().toISOString(),
-        },
-        { merge: true }
-      )
-  } catch (err) {
-    console.warn("Firestore user profile sync skipped:", err)
-  }
-
-  return {
-    idToken,
-    email: user.email || "",
-    name: user.displayName || "",
-    uid: user.uid || "",
+    const result = await fb.auth().signInWithPopup(provider)
+    const user = result.user
+    if (!user) {
+      throw new Error("No Google user returned from sign-in.")
+    }
+    const idToken = await user.getIdToken(true)
+    return extractUserPayload(user, idToken)
+  } catch (err: any) {
+    const code = err?.code || ""
+    // If browser blocked the popup window, seamlessly fall back to full-page redirect
+    if (code === "auth/popup-blocked") {
+      await fb.auth().signInWithRedirect(provider)
+      return "REDIRECTING"
+    }
+    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+      throw new Error("Google sign-in popup was closed before finishing.")
+    }
+    throw err
   }
 }
 
@@ -145,11 +179,18 @@ export async function syncDocumentToFirestore(
   docId: string,
   data: Record<string, any>
 ): Promise<void> {
-  if (typeof window === "undefined" || !isFirebaseConfigured()) return
+  if (typeof window === "undefined" || !FIRESTORE_ENABLED || !isFirebaseConfigured()) return
   try {
     const fb = await getFirebaseApp()
     if (!fb) return
-    await fb
+    if (!_firestoreSdkPromise) {
+      _firestoreSdkPromise = loadScript(
+        "fb-firestore-sdk",
+        "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"
+      )
+    }
+    await _firestoreSdkPromise
+    const writePromise = fb
       .firestore()
       .collection(collectionName)
       .doc(docId)
@@ -160,6 +201,11 @@ export async function syncDocumentToFirestore(
         },
         { merge: true }
       )
+    // Never allow Firestore offline queue to hang caller
+    await Promise.race([
+      writePromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ])
   } catch (err) {
     console.debug(`Firestore sync (${collectionName}/${docId}) skipped:`, err)
   }

@@ -90,11 +90,11 @@ export default function LoginPage() {
           <GoogleSignInButton label="Continue with Google" />
 
           <div className="relative flex items-center justify-center">
-            <div className="border-t border-white/10 w-full" />
-            <span className="bg-card/80 backdrop-blur-sm px-3 text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+            <div className="border-t border-white/10 flex-1" />
+            <span className="px-3 text-[11px] font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap shrink-0">
               or continue with email
             </span>
-            <div className="border-t border-white/10 w-full" />
+            <div className="border-t border-white/10 flex-1" />
           </div>
         </div>
 

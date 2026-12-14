@@ -28,8 +28,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const token = localStorage.getItem("token")
       if (!token) {
+        try {
+          const fbRaw = localStorage.getItem("soulsync_firebase_session")
+          if (fbRaw) {
+            const fbMe = JSON.parse(fbRaw) as MeResponse
+            if (fbMe && fbMe.email) {
+              setUser(fbMe)
+              return
+            }
+          }
+        } catch {}
         setUser(null)
-        setIsLoading(false)
         return
       }
       const me = await api.user.getMe()
@@ -225,67 +234,79 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       firebaseProfile?: { email: string; name: string; uid: string }
     ) => {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-      if (firebaseProfile && firebaseProfile.email) {
-        const cleanEmail = firebaseProfile.email.trim().toLowerCase()
-        const displayName =
-          firebaseProfile.name ||
-          cleanEmail.split("@")[0].charAt(0).toUpperCase() + cleanEmail.split("@")[0].slice(1)
-        const nowIso = new Date().toISOString()
-        const fbMe: MeResponse = {
-          id: 1,
-          name: displayName,
-          email: cleanEmail,
-          created_at: nowIso,
-          last_login_at: nowIso,
-          is_onboarded: true,
-          profile: {
-            user_id: 1,
-            timezone: tz,
-            wellness_goals: null,
-            reminder_hour: 20,
-            sleep_goal_minutes: 480,
-            location_enabled: false,
-            environment_enabled: false,
-            nlp_analysis_enabled: true,
-            notifications_enabled: true,
-            personalization_enabled: true,
-            last_latitude: null,
-            last_longitude: null,
-            last_city: null,
-            last_country_code: null,
-            location_updated_at: null,
-            onboarded_at: nowIso,
-            has_real_location: false,
-          },
-        }
-        setTokens(credential)
-        setUser(fbMe)
-        try {
-          localStorage.setItem("soulsync_firebase_session", JSON.stringify(fbMe))
-          localStorage.setItem("soulsync_last_user", JSON.stringify({ name: displayName, email: cleanEmail }))
-        } catch {}
+      clearTokens()
 
-        // Sync with backend in background if awake
-        api.auth
-          .googleLogin(credential, tz)
-          .then(async (data) => {
-            setTokens(data.tokens.access_token, data.tokens.refresh_token)
-            const me = await api.user.getMe()
-            setUser(me)
-            localStorage.setItem("soulsync_firebase_session", JSON.stringify(me))
-          })
-          .catch(() => {})
-        return
+      const exchangePromise = (async () => {
+        const data = await api.auth.googleLogin(credential, tz)
+        setTokens(data.tokens.access_token, data.tokens.refresh_token)
+        const me = await api.user.getMe()
+        setUser(me)
+        try {
+          localStorage.setItem("soulsync_firebase_session", JSON.stringify(me))
+          localStorage.setItem("soulsync_last_user", JSON.stringify({ name: me.name, email: me.email }))
+        } catch {}
+        return me
+      })()
+
+      if (firebaseProfile && firebaseProfile.email) {
+        try {
+          // Wait up to 8s for backend JWT exchange (takes <1s when Render is awake)
+          await Promise.race([
+            exchangePromise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error("BACKEND_COLD_START")), 8000)),
+          ])
+          return
+        } catch (err: any) {
+          // If backend returned an actual 401/403 validation rejection, surface it
+          if (err?.status === 401 || err?.status === 403) {
+            throw err
+          }
+          // Otherwise Render is waking up from sleep — activate session immediately
+          // and let exchangePromise finish swapping tokens in the background.
+          exchangePromise.catch(() => {})
+
+          const cleanEmail = firebaseProfile.email.trim().toLowerCase()
+          const displayName =
+            firebaseProfile.name ||
+            cleanEmail.split("@")[0].charAt(0).toUpperCase() + cleanEmail.split("@")[0].slice(1)
+          const nowIso = new Date().toISOString()
+          const fbMe: MeResponse = {
+            id: 1,
+            name: displayName,
+            email: cleanEmail,
+            created_at: nowIso,
+            last_login_at: nowIso,
+            is_onboarded: true,
+            profile: {
+              user_id: 1,
+              timezone: tz,
+              wellness_goals: null,
+              reminder_hour: 20,
+              sleep_goal_minutes: 480,
+              location_enabled: false,
+              environment_enabled: false,
+              nlp_analysis_enabled: true,
+              notifications_enabled: true,
+              personalization_enabled: true,
+              last_latitude: null,
+              last_longitude: null,
+              last_city: null,
+              last_country_code: null,
+              location_updated_at: null,
+              onboarded_at: nowIso,
+              has_real_location: false,
+            },
+          }
+          setUser(fbMe)
+          try {
+            localStorage.setItem("soulsync_firebase_session", JSON.stringify(fbMe))
+            localStorage.setItem("soulsync_last_user", JSON.stringify({ name: displayName, email: cleanEmail }))
+          } catch {}
+          return
+        }
       }
 
-      const data = await api.auth.googleLogin(credential, tz)
-      setTokens(data.tokens.access_token, data.tokens.refresh_token)
-      const me = await api.user.getMe()
-      setUser(me)
-      try {
-        localStorage.setItem("soulsync_firebase_session", JSON.stringify(me))
-        localStorage.setItem("soulsync_last_user", JSON.stringify({ name: me.name, email: me.email }))
-      } catch {}
+      await exchangePromise
     },
     []
   )
