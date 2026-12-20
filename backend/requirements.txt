@@ -23,9 +23,8 @@ python-dotenv==1.2.3
 
 # --------------------------------------------------------------------- database
 SQLAlchemy==2.0.52
-# Uncomment for PostgreSQL (DATABASE_URL=postgresql+psycopg://...).
-# SQLite needs no driver — it ships with Python.
-# psycopg[binary]==3.2.3
+# PostgreSQL driver for Supabase / Cloud Postgres (DATABASE_URL=postgresql+psycopg://...)
+psycopg[binary]==3.2.3
 
 # --------------------------------------------------------------------- security
 python-jose[cryptography]==3.5.0

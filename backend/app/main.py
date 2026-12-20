@@ -171,7 +171,7 @@ def create_app() -> FastAPI:
             "status": "ok" if db_ok else "degraded",
             "environment": settings.ENVIRONMENT,
             "database": {
-                "backend": "sqlite" if settings.is_sqlite else "postgresql",
+                "backend": "supabase-postgresql" if settings.is_supabase else ("sqlite" if settings.is_sqlite else "postgresql"),
                 "reachable": db_ok,
             },
             "rate_limiting": SLOWAPI_AVAILABLE,

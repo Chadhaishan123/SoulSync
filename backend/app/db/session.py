@@ -32,6 +32,14 @@ _engine_kwargs: dict = {"pool_pre_ping": True, "future": True}
 
 if settings.is_sqlite:
     _engine_kwargs["connect_args"] = {"check_same_thread": False}
+elif settings.is_supabase:
+    # Supabase Supavisor (Session :5432 & Transaction :6543) requires SSL and
+    # disabled server-side prepared statements in transaction pooling mode.
+    _connect_args: dict = {"prepare_threshold": None}
+    if "sslmode=" not in settings.sqlalchemy_url.lower():
+        _connect_args["sslmode"] = "require"
+    _engine_kwargs["connect_args"] = _connect_args
+    _engine_kwargs.update(pool_size=5, max_overflow=10, pool_recycle=300)
 else:
     # Modest pool sized for a single API container.
     _engine_kwargs.update(pool_size=10, max_overflow=20, pool_recycle=1800)
@@ -78,9 +86,12 @@ def init_db() -> None:
     nothing.
     """
     import app.models  # noqa: F401
-    from app.db.firebase_sync import register_firestore_listeners
 
     Base.metadata.create_all(bind=engine)
-    register_firestore_listeners()
-    backend = "SQLite + Firebase Firestore Sync" if settings.is_sqlite else "PostgreSQL + Firebase Firestore Sync"
+    if settings.is_supabase:
+        backend = "Supabase PostgreSQL"
+    elif settings.is_sqlite:
+        backend = "SQLite"
+    else:
+        backend = "PostgreSQL"
     log.info("Database ready (%s).", backend)

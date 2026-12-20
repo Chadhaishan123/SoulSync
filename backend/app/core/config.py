@@ -60,8 +60,12 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = "http://localhost:3000"
 
     # ------------------------------------------------------------ database
-    # Blank => zero-setup SQLite at backend/soulsync.db
+    # Set DATABASE_URL or SUPABASE_DB_URL to your Supabase Postgres URI.
+    # Blank => zero-setup SQLite fallback at backend/soulsync.db
     DATABASE_URL: str = ""
+    SUPABASE_DB_URL: str = ""
+    SUPABASE_URL: str = ""
+    SUPABASE_ANON_KEY: str = ""
 
     # -------------------------------------------------------- rate limiting
     REDIS_URL: str = ""
@@ -197,14 +201,29 @@ class Settings(BaseSettings):
 
     @property
     def sqlalchemy_url(self) -> str:
-        """Resolved DB URL. Blank DATABASE_URL => SQLite in backend/."""
-        if self.DATABASE_URL:
-            return self.DATABASE_URL
-        return f"sqlite:///{(BACKEND_DIR / 'soulsync.db').as_posix()}"
+        """
+        Resolved DB URL.
+        Accepts DATABASE_URL or SUPABASE_DB_URL and normalizes standard
+        Supabase `postgres://` / `postgresql://` URIs to `postgresql+psycopg://`.
+        Blank => SQLite fallback in backend/soulsync.db.
+        """
+        raw = (self.DATABASE_URL or self.SUPABASE_DB_URL or "").strip().strip('"').strip("'")
+        if not raw:
+            return f"sqlite:///{(BACKEND_DIR / 'soulsync.db').as_posix()}"
+        if raw.startswith("postgres://"):
+            raw = "postgresql+psycopg://" + raw[len("postgres://"):]
+        elif raw.startswith("postgresql://"):
+            raw = "postgresql+psycopg://" + raw[len("postgresql://"):]
+        return raw
 
     @property
     def is_sqlite(self) -> bool:
         return self.sqlalchemy_url.startswith("sqlite")
+
+    @property
+    def is_supabase(self) -> bool:
+        url = self.sqlalchemy_url.lower()
+        return "supabase.co" in url or "supabase.com" in url
 
     @property
     def cors_origins(self) -> List[str]:
